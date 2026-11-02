@@ -16,20 +16,25 @@ const PER_SOURCE = 15;
 const RECENT_MS = 36 * 3600 * 1000;
 const PICKS_PER_LANG = 3;
 
-// Outlets TLC can read: The Atlantic and The Economist answer our reader with a
-// 403, so they are not here. `note` marks paywalled titles where the council only
-// sees the headline and summary.
-const GATED = 'council leest kop + samenvatting';
+// Outlets the council can read in full. The Atlantic and The Economist answer our
+// reader with a 403. Since 29 Oct 2026 the reader refuses paywalled pages (a
+// headline and teaser alone made the model fill in the article itself), so Trouw
+// and Foreign Policy were dropped. NRC stays as a reading tip at Alex's request:
+// its questions link without the article, so the session claims no source.
+// NOS has one feed per desk; the same story can sit in several, so pool() drops
+// repeats.
+const TIP_ONLY = 'leestip, de vraag gaat zonder artikel naar de council';
 export const SOURCES = {
   en: [
     { id: 'guardian', name: 'The Guardian', feed: 'https://www.theguardian.com/international/rss' },
     { id: 'conversation', name: 'The Conversation', feed: 'https://theconversation.com/global/articles.atom' },
-    { id: 'foreignpolicy', name: 'Foreign Policy', feed: 'https://foreignpolicy.com/feed/', note: GATED },
     { id: 'aljazeera', name: 'Al Jazeera', feed: 'https://www.aljazeera.com/xml/rss/all.xml' },
   ],
   nl: [
-    { id: 'nrc', name: 'NRC', feed: 'https://www.nrc.nl/rss/', note: GATED },
-    { id: 'trouw', name: 'Trouw', feed: 'https://www.trouw.nl/rss.xml', note: GATED },
+    { id: 'nrc', name: 'NRC', feed: 'https://www.nrc.nl/rss/', note: TIP_ONLY, tipOnly: true },
+    { id: 'nos-politiek', name: 'NOS', feed: 'https://feeds.nos.nl/nosnieuwspolitiek' },
+    { id: 'nos-economie', name: 'NOS', feed: 'https://feeds.nos.nl/nosnieuwseconomie' },
+    { id: 'nos-buitenland', name: 'NOS', feed: 'https://feeds.nos.nl/nosnieuwsbuitenland' },
   ],
 };
 
@@ -117,9 +122,14 @@ async function pool(sources, nowMs) {
   const results = await Promise.allSettled(sources.map(fetchFeed));
   const items = [];
   const failed = [];
+  const seen = new Set();
   results.forEach((r, i) => {
     if (r.status !== 'fulfilled') { failed.push(sources[i].name); return; }
-    for (const a of candidates(r.value, nowMs)) items.push({ ...a, source: sources[i] });
+    for (const a of candidates(r.value, nowMs)) {
+      if (seen.has(a.link)) continue;
+      seen.add(a.link);
+      items.push({ ...a, source: sources[i] });
+    }
   });
   return { items, failed };
 }
@@ -127,7 +137,7 @@ async function pool(sources, nowMs) {
 // ── Claude picks ───────────────────────────────────────────────────────────
 const SYSTEM = `You select news articles for The Long Council, where a council of historical thinkers (philosophers, statesmen, economists, historians) debates today's news, each reasoning from the documented ideas they left behind. What readers enjoy: an original, historical perspective on the issue of the day, something that was not possible before.
 
-You receive candidate articles in English and in Dutch, numbered per language, each with its outlet. For EACH language pick EXACTLY ${PICKS_PER_LANG} articles where historical thinkers have the most to add: power, governance, war and peace, the economy, inequality, technology and society, democracy, migration, climate policy, the ethics of public choices. Skip crime incidents without a wider question, sport, celebrity, lifestyle, weather or disasters without a policy dimension, very local items, live blogs, quizzes and newsletters. Pick ${PICKS_PER_LANG} different topics per language; the outlet does not matter, choose the most interesting.
+You receive candidate articles in English and in Dutch, numbered per language, each with its outlet. For EACH language pick EXACTLY ${PICKS_PER_LANG} articles where historical thinkers have the most to add: power, governance, war and peace, the economy, inequality, technology and society, democracy, migration, climate policy, the ethics of public choices. Skip crime incidents without a wider question, sport, celebrity, lifestyle, weather or disasters without a policy dimension, very local items, live blogs, quizzes and newsletters. Pick ${PICKS_PER_LANG} different topics per language; the outlet does not matter, choose the most interesting. Candidates marked READING TIP come from a paywalled outlet the council cannot read: pick at most ONE of those per language.
 
 For each pick give:
 - "about": one short, factual sentence in Dutch (max 20 words) saying what the article is about: who did what, or what the author argues. No interpretation, no historical thinkers. Natural, idiomatic Dutch as a Dutch editor would write it; no em dashes, but keep the hyphen in compounds (Starlink-netwerk, Oracle-oprichter).
@@ -140,7 +150,7 @@ Return ONLY JSON in this shape, no preamble, no markdown:
 {"en":[{"n":<candidate number>,"about":"...","questions":["...","..."]}],"nl":[...]}`;
 
 function listBlock(items) {
-  return items.map((a, i) => `${i + 1}. [${a.source.name}] TITLE: ${a.title}${a.summary ? `\n   SUMMARY: ${a.summary}` : ''}`).join('\n');
+  return items.map((a, i) => `${i + 1}. [${a.source.name}${a.source.tipOnly ? ', READING TIP' : ''}] TITLE: ${a.title}${a.summary ? `\n   SUMMARY: ${a.summary}` : ''}`).join('\n');
 }
 
 const noDash = (s) => s.replace(/\s*[—–]\s*/g, ', ').trim();
@@ -149,14 +159,20 @@ function validPicks(raw, items) {
   if (!Array.isArray(raw)) return [];
   const used = new Set();
   const out = [];
+  // At most one reading tip per language, so most picks come with an article the
+  // council can read (on 29 Oct 2026 the model chose NRC for all three Dutch picks).
+  // Dropping an extra tip leaves fewer than three picks, which triggers the retry.
+  let tips = 0;
   for (const p of raw) {
     const n = Number(p && p.n);
     if (!Number.isInteger(n) || n < 1 || n > items.length || used.has(n)) continue;
+    if (items[n - 1].source.tipOnly && tips >= 1) continue;
     const qs = Array.isArray(p.questions)
       ? p.questions.filter((q) => typeof q === 'string' && q.trim().endsWith('?') && !isFactQuestion(q)).map(noDash).slice(0, 2)
       : [];
     if (!qs.length) continue;
     used.add(n);
+    if (items[n - 1].source.tipOnly) tips++;
     out.push({ ...items[n - 1], about: typeof p.about === 'string' ? noDash(p.about) : '', questions: qs });
     if (out.length === PICKS_PER_LANG) break;
   }
@@ -173,7 +189,8 @@ async function choose(en, nl, { key, model }) {
 
 // ── Mail ───────────────────────────────────────────────────────────────────
 export function prefillUrl(question, article) {
-  return `${SITE}/?q=${encodeURIComponent(question)}&article=${encodeURIComponent(article)}#ask`;
+  const withArticle = article ? `&article=${encodeURIComponent(article)}` : '';
+  return `${SITE}/?q=${encodeURIComponent(question)}${withArticle}#ask`;
 }
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -189,7 +206,7 @@ function section(label, picks) {
       <a href="${esc(p.link)}" style="font:400 18px/1.3 ${SERIF};color:${C.ink};text-decoration:none">${i + 1}. ${esc(p.title)}</a>
       ${p.about ? `<p style="font:13px/1.5 ${SANS};color:${C.muted};margin:5px 0 10px">${esc(p.about)}</p>` : ''}
       ${p.questions.map((q) => `
-      <div style="margin:0 0 8px"><a href="${esc(prefillUrl(q, p.link))}" style="display:inline-block;max-width:100%;box-sizing:border-box;border:1px solid ${C.accent};color:${C.accent};text-decoration:none;font:14px/1.4 ${SANS};padding:9px 12px;border-radius:2px">${esc(q)}</a></div>`).join('')}
+      <div style="margin:0 0 8px"><a href="${esc(prefillUrl(q, p.source.tipOnly ? '' : p.link))}" style="display:inline-block;max-width:100%;box-sizing:border-box;border:1px solid ${C.accent};color:${C.accent};text-decoration:none;font:14px/1.4 ${SANS};padding:9px 12px;border-radius:2px">${esc(q)}</a></div>`).join('')}
     </div>`).join('');
   return `
   <div style="margin-top:28px;border-top:1px solid ${C.line};padding-top:18px">
