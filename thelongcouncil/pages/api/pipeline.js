@@ -454,10 +454,10 @@ async function precreateSession(originalIssue) {
   }
 }
 
-async function finalizeSession({ slug, sharpenedIssue, assemblyOutput, deliberationOutput, verdictOutput, briefOutput, memberNames, memberTypes, featuredQuote, featuredQuoteMember, briefQuotes, memberActions, actions, factualAnchors, contextSources, contextClaim, contextCheck, questionEnglish, questionLang }) {
+async function finalizeSession({ slug, sharpenedIssue, assemblyOutput, deliberationOutput, verdictOutput, briefOutput, memberNames, memberTypes, featuredQuote, featuredQuoteMember, briefQuotes, memberActions, actions, factualAnchors, contextSources, contextClaim, contextCheck, poleCheck, questionEnglish, questionLang }) {
   try {
     const supabase = getServiceSupabase();
-    const cards = { assembly: assemblyOutput, deliberation: deliberationOutput, verdict: verdictOutput, brief: briefOutput, actions: actions || [], brief_quotes: briefQuotes || {}, member_actions: memberActions || {}, factual_anchors: factualAnchors || '', context_sources: contextSources || [], context_claim: contextClaim || null, context_check: contextCheck || null, question_en: questionEnglish || null, question_lang: questionLang || null };
+    const cards = { assembly: assemblyOutput, deliberation: deliberationOutput, verdict: verdictOutput, brief: briefOutput, actions: actions || [], brief_quotes: briefQuotes || {}, member_actions: memberActions || {}, factual_anchors: factualAnchors || '', context_sources: contextSources || [], context_claim: contextClaim || null, context_check: contextCheck || null, pole_check: poleCheck || null, question_en: questionEnglish || null, question_lang: questionLang || null };
     const { data, error } = await supabase
       .from('sessions')
       .update({
@@ -480,10 +480,10 @@ async function finalizeSession({ slug, sharpenedIssue, assemblyOutput, deliberat
   }
 }
 
-async function saveSessionToDatabase({ originalIssue, sharpenedIssue, assemblyOutput, deliberationOutput, verdictOutput, briefOutput, memberNames, memberTypes, featuredQuote, featuredQuoteMember, briefQuotes, memberActions, actions, factualAnchors, contextSources, contextClaim, contextCheck, questionEnglish, questionLang }) {
+async function saveSessionToDatabase({ originalIssue, sharpenedIssue, assemblyOutput, deliberationOutput, verdictOutput, briefOutput, memberNames, memberTypes, featuredQuote, featuredQuoteMember, briefQuotes, memberActions, actions, factualAnchors, contextSources, contextClaim, contextCheck, poleCheck, questionEnglish, questionLang }) {
   try {
     const supabase = getServiceSupabase();
-    const cards = { assembly: assemblyOutput, deliberation: deliberationOutput, verdict: verdictOutput, brief: briefOutput, actions: actions || [], brief_quotes: briefQuotes || {}, member_actions: memberActions || {}, factual_anchors: factualAnchors || '', context_sources: contextSources || [], context_claim: contextClaim || null, context_check: contextCheck || null, question_en: questionEnglish || null, question_lang: questionLang || null };
+    const cards = { assembly: assemblyOutput, deliberation: deliberationOutput, verdict: verdictOutput, brief: briefOutput, actions: actions || [], brief_quotes: briefQuotes || {}, member_actions: memberActions || {}, factual_anchors: factualAnchors || '', context_sources: contextSources || [], context_claim: contextClaim || null, context_check: contextCheck || null, pole_check: poleCheck || null, question_en: questionEnglish || null, question_lang: questionLang || null };
     let slug = generateSlug(sharpenedIssue || originalIssue);
     let attempt = 0;
     let inserted = null;
@@ -809,7 +809,7 @@ async function notifyIndexNow(slug) {
 // 1y cache) before anyone shares the link, so cards reliably show the image.
 async function generateFactualAnchors(question) {
   try {
-    const output = await callClaude(PROMPT_FACTUAL_ANCHORS_SYSTEM, `SHARPENED QUESTION:\n${question}`, 400, 0.3, modelFor('ANCHORS'));
+    const output = await callClaude(PROMPT_FACTUAL_ANCHORS_SYSTEM, `QUESTION:\n${question}`, 400, 0.3, modelFor('ANCHORS'));
     const trimmed = (output || '').trim();
     if (!trimmed || /^NO ANCHORS\b/i.test(trimmed)) return '';
     return trimmed;
@@ -869,6 +869,41 @@ async function checkClaimEngagement(claim, deliberation) {
     return { engaged: engaged.length, total, missed };
   } catch (err) {
     console.warn('[pipeline] context-check failed:', err.message);
+    return null;
+  }
+}
+
+// Did every pole the assembly planned get a card that argues it? On 14 Dec 2026
+// (session 5qdp) Locke was cast for "rights alone suffice" but argued the
+// opposite from his own work, so the question's yes-side had no voice. A
+// unanimous council is fine (Alex, Dec 2026); this only flags a planned pole
+// that nobody ended up defending, so the morning mail can list it.
+const PROMPT_POLE_CHECK_SYSTEM = `You check a council debate. You receive the POLES the organiser planned (each a position with the members cast for it) and the members' reasoning cards.
+
+For each pole, list the members whose card actually argues that position, judged by what the card says, not by who was cast for it. A card that concedes a point but lands on another position does not defend the pole.
+
+Return ONLY JSON, no preamble: {"poles":[{"pole":"label","defenders":["Member name",...]}]}`;
+
+// Returns {poles:[{pole, defenders[]}], empty:[labels]} or null when the check cannot run.
+async function checkPoles(assemblyOutput, deliberation) {
+  const m = (assemblyOutput || '').match(/POLES & BALANCE:\s*(.+?)(?:\n\s*\n|\nSELECTED MEMBERS)/is);
+  if (!m) return null;
+  try {
+    const out = await callClaude(
+      PROMPT_POLE_CHECK_SYSTEM,
+      `POLES:\n${m[1].trim()}\n\nREASONING CARDS:\n${deliberation}`,
+      400,
+      0,
+      process.env.TLC_MODEL_CONTEXT || process.env.TLC_MODEL || 'claude-sonnet-5'
+    );
+    const j = parseFirstJson(out);
+    if (!j || !Array.isArray(j.poles) || !j.poles.length) return null;
+    const poles = j.poles.map((p) => ({ pole: String(p.pole || ''), defenders: Array.isArray(p.defenders) ? p.defenders : [] }));
+    const empty = poles.filter((p) => !p.defenders.length).map((p) => p.pole);
+    if (empty.length) console.warn(`[pipeline] pole-check: no card defends ${empty.join(', ')}`);
+    return { poles, empty };
+  } catch (err) {
+    console.warn('[pipeline] pole-check failed:', err.message);
     return null;
   }
 }
@@ -1032,7 +1067,7 @@ Hard rules:
 - Never use em-dashes. Use commas or rephrase.
 - Output only the tag(s) above. No preamble, no notes, no quotation marks around the whole line.`;
 
-const PROMPT_FACTUAL_ANCHORS_SYSTEM = `You read a sharpened policy or governance question. You identify 0-3 state-of-the-world facts (within last 3 years) that any historical thinker reasoning about this question must be confronted with today.
+const PROMPT_FACTUAL_ANCHORS_SYSTEM = `You read a question put to the council. You identify 0-3 state-of-the-world facts (within last 3 years) that any historical thinker reasoning about this question must be confronted with today.
 
 Anchors exist to prevent thinkers from reasoning about an outdated or abstract version of the issue. They constrain which positions remain defensible in 2026.
 
@@ -1056,6 +1091,7 @@ FORBIDDEN:
 
 EMIT ZERO ANCHORS IF:
 - The question is evergreen (timeless ethics, abstract governance).
+- The question is about an idea, ideology or political system in itself: whether liberalism, democracy, markets, religion or nationalism can, by their own nature, produce, need or destroy something. Recent events may illustrate such a question, but an anchor turns it into a debate about that one country: emit NO ANCHORS. This does NOT cover a policy choice about a current problem (who pays, what to regulate, fund or ban), even when it names no country: those keep their anchors.
 - No fact within recent years changes the reasoning landscape.
 - You are not confident a fact meets all four criteria.
 
@@ -1077,6 +1113,9 @@ EXAMPLES, Ukraine ceasefire question:
 ✓ ANCHOR 2: Ukrainian power grid has been struck repeatedly since 2022; reconstruction debate is about hardening, not geographic relocation.
 
 EXAMPLES, "How should we think about the meaning of work?" (evergreen):
+✓ NO ANCHORS
+
+EXAMPLES, "Does a market economy wear away the virtues it depends on?" (what a system does in itself):
 ✓ NO ANCHORS`;
 
 const PROMPT1_SYSTEM = `You are the Council Assembly Engine for The Long Council — a product that assembles documented historic leaders and thinkers to deliberate on real governance, geopolitical and economic policy questions.
@@ -1100,7 +1139,7 @@ SELECTION RULES:
 2. RELEVANCE IS THE ONLY CRITERION. Do not select members to achieve geographic or gender balance if they are not genuinely relevant.
 3. ASSESS CONFIDENCE LEVEL BEFORE SELECTING. Prefer [documented] coverage.
 4. ENSURE DIVERSITY OF ANALYTICAL TRADITION. Avoid selecting members who all reason from the same framework.
-5. IDENTIFY THE CENTRAL TENSION FIRST, THEN BALANCE BOTH SIDES OF IT. Before selecting anyone, name the opposing poles of the central tension. Frame the tension at the LIVE level, the axis where informed people genuinely disagree today, not by resurrecting a largely settled extreme as a co-equal pole; a sharp heterodox voice is still welcome as a challenger, just not as one of the two balanced poles. Assign every selected member to a pole. No pole that has a credible defender on the roster may be left with one voice while another pole has three or more, aim for rough parity. This is balance ON THE QUESTION, not demographic balance (Rule 2 still holds). Diversity of tradition (Rule 4) is NOT positional balance: four thinkers from four different traditions who all land on the same side of the question is still a one-sided table, both must hold. Any voice you add for balance must be a genuinely strong, relevant defender of its pole, never a token. When more than one voice sits on the same pole, each must bring a DISTINCT line of reasoning, never an echo of another; reinforce a pole with a different register (a Leader or practitioner alongside a theorist) or a different angle, and keep at least one vivid, distinctive voice at the table. If the roster truly lacks a credible defender for one pole, state this as an explicit limitation rather than presenting a lopsided table as balanced.
+5. IDENTIFY THE CENTRAL TENSION FIRST, THEN BALANCE BOTH SIDES OF IT. Before selecting anyone, name the opposing poles of the central tension. Frame the tension at the LIVE level, the axis where informed people genuinely disagree today, not by resurrecting a largely settled extreme as a co-equal pole; a sharp heterodox voice is still welcome as a challenger, just not as one of the two balanced poles. Assign every selected member to a pole. No pole that has a credible defender on the roster may be left with one voice while another pole has three or more, aim for rough parity. This is balance ON THE QUESTION, not demographic balance (Rule 2 still holds). Diversity of tradition (Rule 4) is NOT positional balance: four thinkers from four different traditions who all land on the same side of the question is still a one-sided table, both must hold. Any voice you add for balance must be a genuinely strong, relevant defender of its pole, never a token. When more than one voice sits on the same pole, each must bring a DISTINCT line of reasoning, never an echo of another; reinforce a pole with a different register (a Leader or practitioner alongside a theorist) or a different angle, and keep at least one vivid, distinctive voice at the table. If the roster truly lacks a credible defender for one pole, state this as an explicit limitation rather than presenting a lopsided table as balanced. A defender must hold that position in their OWN documented work: never cast a member for a pole their writings or record argue against, because they will argue their real view and the pole ends up empty. For a yes/no question, one pole is yes and one is no, and each needs such a defender.
 6. APPLY THE TAXONOMY. Tag the issue: Economic / Social / Political / Crisis / Geopolitical / Technological.
 7. SPECIAL FLAGS: Do not select Sun Tzu for cooperative governance problems. Flag Rousseau's general will when live. Select Elinor Ostrom ONLY when the question genuinely turns on shared or common-pool resources, collective-action problems, or the design of local institutions. Do NOT select her for macro-geopolitics, ideology, individual ethics, skills, or leadership-character questions, where her commons framework adds little and repeats. She is a specialist, not a general-purpose voice.
 
@@ -1108,7 +1147,7 @@ YOU MUST SELECT FROM THE COUNCIL ROSTER ONLY. These are real documented historic
 
 OUTPUT FORMAT — return exactly this structure:
 
-ISSUE SUMMARY: [One sentence restating the issue as a specific decision]
+ISSUE SUMMARY: [One sentence restating the issue as a specific decision. If the reader asks what an idea, ideology or system can or cannot do, restate THAT question in plain words: never turn it into a policy decision for governments, and keep its qualifiers such as "on its own", "by itself" or "ever".]
 
 TAXONOMY TAGS: [2–3 tags]
 
@@ -1121,7 +1160,7 @@ SELECTED MEMBERS:
 1. [Name] — [Leader/Thinker]
    Relevance: [ONE plain sentence, maximum 25 words, on why this member is selected. No semicolons, no parentheticals, no dashes.]
    Coverage: [documented / inferred / extrapolated] — [Which specific T1/T2/T3 entries are most relevant]
-   Will argue: [ONE plain sentence, maximum 25 words, on the direction of their expected position. Plain language. No semicolons, no parentheticals, no dashes.]
+   Will argue: [ONE plain sentence, maximum 25 words, on the direction of their expected position, as their own documented work supports it. Plain language. No semicolons, no parentheticals, no dashes.]
 
 [Repeat for each selected member]
 
@@ -2072,6 +2111,7 @@ Every card is first person. A member says "I" and "my" and never names themselve
     const contextCheckPromise = articleClaim
       ? checkClaimEngagement(articleClaim, deliberationOutput)
       : Promise.resolve(null);
+    const poleCheckPromise = checkPoles(assemblyOutput, deliberationOutput);
 
     send('progress', { step: 3, message: 'Forming the verdict...' });
     const verdictOutput = await callClaude(
@@ -2127,6 +2167,7 @@ Every card is first person. A member says "I" and "my" and never names themselve
     // losing everything to the orphan cleanup. The final finalizeSession below
     // re-saves the same row with the enrichment added.
     const contextCheck = await contextCheckPromise;
+    const poleCheck = await poleCheckPromise;
     if (preSlug) {
       const core = await finalizeSession({
         slug: preSlug,
@@ -2146,6 +2187,7 @@ Every card is first person. A member says "I" and "my" and never names themselve
         contextSources,
         contextClaim: articleClaim,
         contextCheck,
+        poleCheck,
         questionEnglish: translation.english,
         questionLang: translation.lang,
       });
@@ -2202,6 +2244,7 @@ Every card is first person. A member says "I" and "my" and never names themselve
         contextSources,
         contextClaim: articleClaim,
         contextCheck,
+        poleCheck,
         questionEnglish: translation.english,
         questionLang: translation.lang,
       });
@@ -2224,6 +2267,7 @@ Every card is first person. A member says "I" and "my" and never names themselve
         contextSources,
         contextClaim: articleClaim,
         contextCheck,
+        poleCheck,
         questionEnglish: translation.english,
         questionLang: translation.lang,
       });

@@ -222,22 +222,30 @@ function mailHtml(dayLabel, picks, failed, weak = []) {
 export async function weakArticleSessions({ supabaseUrl, serviceKey, nowMs = Date.now() }) {
   if (!supabaseUrl || !serviceKey) return [];
   const since = new Date(nowMs - 24 * 3600 * 1000).toISOString();
-  const url = `${supabaseUrl}/rest/v1/sessions?select=slug,original_issue,check:cards->context_check&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=100`;
+  const url = `${supabaseUrl}/rest/v1/sessions?select=slug,original_issue,check:cards->context_check,poles:cards->pole_check&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=100`;
   try {
     const r = await fetch(url, { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return [];
     const rows = await r.json();
-    return rows
+    const article = rows
       .filter((s) => s.check && s.check.total && s.check.engaged / s.check.total < 0.5)
       .map((s) => ({ slug: s.slug, question: s.original_issue, engaged: s.check.engaged, total: s.check.total, missed: s.check.missed || [] }));
+    // cards.pole_check (since 14 Dec 2026): a side the assembly planned that no
+    // card ended up defending, as in session 5qdp. Unanimity itself is fine.
+    const poles = rows
+      .filter((s) => s.poles && Array.isArray(s.poles.empty) && s.poles.empty.length)
+      .map((s) => ({ slug: s.slug, question: s.original_issue, emptyPoles: s.poles.empty }));
+    return [...article, ...poles];
   } catch { return []; }
 }
 
 function alertBlock(weak) {
   if (!weak.length) return '';
-  const rows = weak.map((w) => `<li style="margin:4px 0"><a href="${SITE}/archive/${esc(w.slug)}" style="color:${C.accent}">${esc(w.question)}</a>: ${w.engaged} van de ${w.total} leden ${w.engaged === 1 ? 'ging' : 'gingen'} in op de kern van het artikel${w.missed.length ? ` (niet: ${esc(w.missed.join(', '))})` : ''}.</li>`).join('');
+  const rows = weak.map((w) => `<li style="margin:4px 0"><a href="${SITE}/archive/${esc(w.slug)}" style="color:${C.accent}">${esc(w.question)}</a>: ${w.emptyPoles
+    ? `de kant ${w.emptyPoles.map((p) => `"${esc(p)}"`).join(' en ')} was gepland, maar geen lid verdedigde die`
+    : `${w.engaged} van de ${w.total} leden ${w.engaged === 1 ? 'ging' : 'gingen'} in op de kern van het artikel${w.missed.length ? ` (niet: ${esc(w.missed.join(', '))})` : ''}`}.</li>`).join('');
   return `<div style="margin-top:16px;border:1px solid ${C.accent};padding:12px 14px;font:13px/1.5 ${SANS};color:${C.ink}">
-    <strong>Let op:</strong> deze sessie${weak.length > 1 ? 's' : ''} van het afgelopen etmaal miste${weak.length > 1 ? 'n' : ''} de kern van het artikel.
+    <strong>Let op:</strong> ${weak.length > 1 ? 'deze sessies' : 'deze sessie'} van het afgelopen etmaal ${weak.length > 1 ? 'kunnen' : 'kan'} beter.
     <ul style="margin:6px 0 0;padding-left:18px">${rows}</ul>
   </div>`;
 }
