@@ -283,6 +283,16 @@ function validateChallengeChain(deliberationOutput) {
   }
 
   const violations = [];
+  // Each member speaks once. On 14 Dec 2026 (session k1l1) the fifth speaker
+  // challenged the first and the model added a sixth card for her; the chain
+  // itself was valid, so nothing caught it. Compared on the full heading, not
+  // sameMember: Franklin D. and Eleanor Roosevelt share a last name.
+  const headingKey = (name) => name.toLowerCase().replace(/\s+/g, ' ').trim();
+  for (let i = 1; i < cards.length; i++) {
+    if (cards.slice(0, i).some((p) => headingKey(p.speaker) === headingKey(cards[i].speaker))) {
+      violations.push({ kind: 'repeat_speaker', speaker: cards[i].speaker });
+    }
+  }
   for (let i = 0; i < cards.length; i++) {
     const c = cards[i];
     const isFinal = i === cards.length - 1;
@@ -1956,6 +1966,9 @@ Your previous attempt opened with ${p1Check.firstMember}'s card, but the BODY of
       const violationList = (chainCheck.violations || []).map(v => {
         if (v.kind === 'final_has_challenge') {
           return `- The FINAL card (${v.speaker}) had a challenge line ("to ${v.target}"). The final card must have NO challenge.`;
+        }
+        if (v.kind === 'repeat_speaker') {
+          return `- ${v.speaker} has a second card. Every member speaks exactly once; the last member's card ends the deliberation with no challenge.`;
         }
         return `- ${v.speaker} challenged "${v.target}" but the IMMEDIATELY NEXT speaker is "${v.expectedNext}". The challenge must address ${v.expectedNext}, not ${v.target}.`;
       }).join('\n');
