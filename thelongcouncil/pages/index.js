@@ -1125,6 +1125,17 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
     setBriefOpen(false);
     setLoadingStep(0);
     setError(null);
+    // Attached articles belong to the question they were attached to. Until
+    // 14 Dec 2026 they survived "Ask a new question", so the next question was
+    // debated against the previous question's article (session etfy).
+    setCtxLinks([]);
+    setCtxDraft('');
+    setCtxError('');
+    setArtUrl('');
+    setArtStatus('idle');
+    setArtSource(null);
+    setArtQuestions([]);
+    setArtMsg('');
     // Drop the #ask anchor so the URL is a clean "/" when returning to landing.
     if (typeof window !== 'undefined' && window.location.hash) {
       window.history.replaceState(window.history.state, '', '/');
