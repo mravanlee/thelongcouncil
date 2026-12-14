@@ -24,6 +24,13 @@ const DUPLICATE_REDIRECTS = {
   'one-private-company-control-infrastructure-critical-tj3a': 'one-private-company-control-infrastructure-critical-qhbl',
   // France unrest: original NRC article no longer readable, rerun with the AP report on the same events.
   'there-so-much-unrest-france-turned-hn84': 'there-so-much-unrest-france-turned-6giy',
+  // Liberal citizen: etfy was debated against the previous question's immigration
+  // article, which stayed attached after "Ask a new question" (fixed in the reset
+  // in pages/index.js). The first rerun, k1l1, gave Arendt two cards; the second,
+  // 5qdp, turned the question into one about Hungary (factual anchors).
+  'liberalism-own-produce-liberal-citizen-etfy': 'liberalism-own-produce-liberal-citizen-jahp',
+  'liberalism-own-produce-liberal-citizen-k1l1': 'liberalism-own-produce-liberal-citizen-jahp',
+  'liberalism-own-produce-liberal-citizen-5qdp': 'liberalism-own-produce-liberal-citizen-jahp',
 };
 
 const nextConfig = {
