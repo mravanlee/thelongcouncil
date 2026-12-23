@@ -708,6 +708,9 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
   const [artQuestions, setArtQuestions] = useState([]);
   const [artMsg, setArtMsg] = useState('');
   const okCtxLinks = () => ctxLinks.filter((l) => l.status === 'ok').map((l) => l.url);
+  // What the sharpener needs to know about attached articles: a title when the
+  // check is done, the URL while it still runs (the mail link fills both at once).
+  const sharpenArticles = () => ctxLinks.filter((l) => l.status !== 'error').map((l) => l.title || l.url);
   const [loadingStep, setLoadingStep] = useState(0);
   const [loadingMessage, setLoadingMessage] = useState('');
   const [liveDebate, setLiveDebate] = useState(''); // raw deliberation buffer while it streams in
@@ -844,7 +847,7 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
       const res = await fetch('/api/sharpen', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: msgs }),
+        body: JSON.stringify({ messages: msgs, articles: sharpenArticles() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'The sharpener could not process your question.');
@@ -872,7 +875,7 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
       const res = await fetch('/api/sharpen', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: updatedHistory }),
+        body: JSON.stringify({ messages: updatedHistory, articles: sharpenArticles() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'The sharpener could not process your reply.');

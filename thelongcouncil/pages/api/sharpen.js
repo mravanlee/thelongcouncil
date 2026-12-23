@@ -123,6 +123,13 @@ If the user asks what you're doing, just say you're checking if the question is 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).end();
   const { messages } = req.body;
+  // Articles the reader attached (titles, or the URL while the check still runs).
+  // Since the article feature (22 Oct 2026) the sharpener never saw them, so a
+  // general question about an article ("how do you restore trust between a
+  // government and a wary community?") got "Which country are you thinking of?".
+  const articles = Array.isArray(req.body.articles)
+    ? req.body.articles.filter((a) => typeof a === 'string' && a.trim()).slice(0, 3).map((a) => a.trim().slice(0, 300))
+    : [];
   if (!messages || !messages.length) {
     return res.status(400).json({ error: 'No messages' });
   }
@@ -150,7 +157,10 @@ export default async function handler(req, res) {
     // prevent"), reading them as factual lookups. Sonnet 5 classifies them correctly.
     // Env-overridable for rollback: TLC_MODEL_SHARPEN=claude-haiku-4-5-20251001.
     const SHARPEN_MODEL = process.env.TLC_MODEL_SHARPEN || 'claude-sonnet-5';
-    const reqBody = { model: SHARPEN_MODEL, max_tokens: 500, system: SYSTEM, messages };
+    const system = articles.length
+      ? `${SYSTEM}\n\nTHE READER ATTACHED A NEWS ARTICLE\n\nThe question comes with ${articles.length === 1 ? 'this article' : 'these articles'}:\n${articles.map((a) => `- ${a}`).join('\n')}\n\nThe article supplies the concrete situation (the country, the community, the actors). The council reads it in full. So the question is never too vague for lack of a subject: do NOT CLARIFY. Return READY (or DECLINE if the topic is out of scope). Keep the reader's question as it is, translated to English if needed; do not copy the article's details into it.`
+      : SYSTEM;
+    const reqBody = { model: SHARPEN_MODEL, max_tokens: 500, system, messages };
     // Claude 5-family rejects `temperature` and runs thinking by default; disable
     // thinking so the check stays fast and returns a plain text block to parse.
     if (/^claude-(sonnet|opus|fable)-5/.test(SHARPEN_MODEL)) reqBody.thinking = { type: 'disabled' };
@@ -216,6 +226,16 @@ export default async function handler(req, res) {
       console.warn('[sharpen] Model output had no READY/CLARIFY tag. Raw:', text.slice(0, 200));
       mode = 'clarify';
       mainLine = text;
+      explanation = '';
+    }
+
+    // Hard rule, not only a prompt line: with an attached article the question
+    // already has its subject, so never send the reader back with a question.
+    // Fall back to the reader's own words; the pipeline translates them.
+    if (articles.length && mode === 'clarify') {
+      console.warn('[sharpen] CLARIFY overridden because an article is attached. Raw:', text.slice(0, 200));
+      mode = 'ready';
+      mainLine = String(messages[0]?.content || '').trim();
       explanation = '';
     }
 
