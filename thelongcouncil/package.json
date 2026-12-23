@@ -21,6 +21,7 @@
     "tailwindcss": "^4.3.0"
   },
   "overrides": {
+    "fflate": "^0.7.5",
     "postcss": "^8.5.23"
   }
 }
