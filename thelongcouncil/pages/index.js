@@ -708,9 +708,32 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
   const [artQuestions, setArtQuestions] = useState([]);
   const [artMsg, setArtMsg] = useState('');
   const okCtxLinks = () => ctxLinks.filter((l) => l.status === 'ok').map((l) => l.url);
-  // What the sharpener needs to know about attached articles: a title when the
-  // check is done, the URL while it still runs (the mail link fills both at once).
-  const sharpenArticles = () => ctxLinks.filter((l) => l.status !== 'error').map((l) => l.title || l.url);
+  // The sharpener gets exactly the articles the council will get (checked ones),
+  // so it never skips its question for an article that later fails the check.
+  // "Ask the council" waits while a link is still being checked (ctxChecking).
+  const sharpenArticles = () => ctxLinks.filter((l) => l.status === 'ok').map((l) => l.title || l.url);
+  const ctxChecking = ctxLinks.some((l) => l.status === 'checking');
+  // Shown on the sharpener screen, which replaces the form: without it the reader
+  // no longer sees that the debate will use the attached article (23 Dec 2026).
+  const contextNote = () => {
+    const ok = ctxLinks.filter((l) => l.status === 'ok');
+    if (!ok.length) return null;
+    const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+    return (
+      <div className="proposed-context">
+        <span className="proposed-context-label">The council will use {ok.length === 1 ? 'this article' : 'these articles'} as context</span>
+        {ok.map((l) => {
+          const notes = [host(l.url), l.type === 'opinion' ? 'opinion' : '', l.mode === 'summary' ? 'headline and summary only' : ''].filter(Boolean);
+          return (
+            <div key={l.id}>
+              <span className="proposed-context-ok">&#10003;</span> {l.title || l.url}
+              {notes.length > 0 && <span className="proposed-context-src"> ({notes.join(', ')})</span>}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
   const [loadingStep, setLoadingStep] = useState(0);
   const [loadingMessage, setLoadingMessage] = useState('');
   const [liveDebate, setLiveDebate] = useState(''); // raw deliberation buffer while it streams in
@@ -839,7 +862,7 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
 
   async function handleSubmit() {
     const q = question.trim();
-    if (!q) return;
+    if (!q || ctxChecking) return;
     setError(null);
     setSharpenerLoading(true);
     try {
@@ -1363,10 +1386,10 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
                       placeholder="Type your question here"
                       className="block w-full resize-none overflow-hidden bg-transparent pt-3 pb-1 text-[18px] leading-tight text-foreground placeholder:text-muted-foreground/70 focus:outline-none" />
                   </div>
-                  <button type="button" onClick={handleSubmit} disabled={!question.trim() || sharpenerLoading}
+                  <button type="button" onClick={handleSubmit} disabled={!question.trim() || sharpenerLoading || ctxChecking}
                     className="inline-flex shrink-0 items-center justify-center gap-2 rounded-sm bg-primary px-5 py-2.5 text-[13px] font-medium tracking-wide transition hover:bg-primary/90 disabled:opacity-35 disabled:cursor-not-allowed"
                     style={{ ...SERIF, color: 'var(--color-primary-foreground)' }}>
-                    {sharpenerLoading ? 'Considering…' : 'Ask the council'}
+                    {sharpenerLoading ? 'Considering…' : ctxChecking ? 'Checking the link…' : 'Ask the council'}
                     <span aria-hidden>&rarr;</span>
                   </button>
                 </div>
@@ -1518,7 +1541,8 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
                 <div className="proposed-label">{wasSharpened ? 'The council will start the debate' : 'Your question is clear'}</div>
                 <div className="proposed-text">{readyQuestion}</div>
                 {wasSharpened && <div className="proposed-original">You asked: <span>{question}</span></div>}
-                {sharpenerExplanation && <div className="proposed-explanation">{sharpenerExplanation}</div>}
+                {contextNote()}
+                {sharpenerExplanation && !okCtxLinks().length && <div className="proposed-explanation">{sharpenerExplanation}</div>}
                 <div className="proposed-actions">
                   <button className="btn-accept" onClick={() => runPipeline(readyQuestion, okCtxLinks())}>Convene the council →</button>
                 </div>
@@ -1534,6 +1558,7 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
                 <div className="clarify-question">{clarifyingQuestion}</div>
                 {sharpenerExplanation && <div className="clarify-explanation">{sharpenerExplanation}</div>}
               </div>
+              {contextNote()}
               <div className="sharpen-input-row">
                 <input
                   className="sharpen-input"
@@ -1574,6 +1599,7 @@ export default function Home({ recentSessions: initialRecentSessions = [], sessi
             && !(sharpenerMode === 'decline' && declineMessage) && (
             <>
               <div className="sharpener-original">Your question: {question}</div>
+              {contextNote()}
               <div className="proposed-actions">
                 <button className="btn-accept" onClick={() => runPipeline(question, okCtxLinks())}>Convene the council →</button>
                 <button className="btn-skip" onClick={reset}>Ask a different question</button>
